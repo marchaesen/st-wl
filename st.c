@@ -3969,6 +3969,40 @@ check_control_code:
 	}
 }
 
+/*
+ * Decide what a raw byte that is not valid UTF-8 stands for. The 8-bit string
+ * introducers (DCS, OSC, PM, APC) swallow the output that follows them, so
+ * stray binary data could make the terminal appear frozen. They are replaced,
+ * except for a DCS that starts a sixel image (0x90 [0-9;]* q). All other bytes
+ * keep their raw value. Returns 0 when more input is needed to decide.
+ */
+static int
+decodeinvalid(const char *c, int len, Rune *u)
+{
+	#if SIXEL_PATCH
+	int i;
+	#endif // SIXEL_PATCH
+
+	*u = c[0] & 0xFF;
+	switch (*u) {
+	case 0x90:   /* DCS -- Device Control String */
+		#if SIXEL_PATCH
+		for (i = 1; i < len && i < 64 && (BETWEEN(c[i], '0', '9') || c[i] == ';'); ++i)
+			;
+		if (i == len && i < 64)
+			return 0;
+		if (i < len && c[i] == 'q')
+			return 1;
+		#endif // SIXEL_PATCH
+		/* FALLTHROUGH */
+	case 0x9d:   /* OSC -- Operating System Command */
+	case 0x9e:   /* PM -- Privacy Message */
+	case 0x9f:   /* APC -- Application Program Command */
+		*u = UTF_INVALID;
+	}
+	return 1;
+}
+
 int
 twrite(const char *buf, int buflen, int show_ctrl)
 {
@@ -3999,8 +4033,8 @@ twrite(const char *buf, int buflen, int show_ctrl)
 			charsize = utf8decode(buf + n, &u, buflen - n);
 			if (charsize == 0)
 				break;
-			if (u==UTF_INVALID)
-				u = buf[n] & 0xFF;
+			if (u == UTF_INVALID && !decodeinvalid(buf + n, buflen - n, &u))
+				break;
 		} else {
 			u = buf[n] & 0xFF;
 			charsize = 1;
